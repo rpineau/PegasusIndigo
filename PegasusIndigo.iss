@@ -51,6 +51,8 @@ Source: "filterwheellist PegasusIndigo.txt";                                  De
 Source: "libPegasusIndigo\Win32\Release\libPegasusIndigo.dll";    DestDir: "{app}\Plugins\FilterWheelPlugIns"; Flags: ignoreversion; Check: DirExists(ExpandConstant('{app}\Plugins64\FilterWheelPlugIns'))
 ; 64 bit
 Source: "libPegasusIndigo\x64\Release\libPegasusIndigo.dll";      DestDir: "{app}\Plugins64\FilterWheelPlugIns"; Flags: ignoreversion; Check: DirExists(ExpandConstant('{app}\Plugins64\FilterWheelPlugIns'))
+Source: "PegasusIndigo.ui";                                          DestDir: "{app}\Plugins\FilterWheelPlugIns"; Flags: ignoreversion; Check: DirExists(ExpandConstant('{app}\Plugins64\FilterWheelPlugIns'))
+Source: "PegasusIndigo.ui";                                          DestDir: "{app}\Plugins64\FilterWheelPlugIns"; Flags: ignoreversion; Check: DirExists(ExpandConstant('{app}\Plugins64\FilterWheelPlugIns'))
 
 
 [Code]

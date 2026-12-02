@@ -13,6 +13,12 @@ CPegasusIndigo::CPegasusIndigo()
     m_bIsConnected = false;
     m_nCurentFilterSlot = -1;
     m_nTargetFilterSlot = 0;
+    m_bResyncOnConnect = true;
+    m_bResyncing = false;
+    m_nLastResyncResult = PLUGIN_OK;
+    m_nPendingTarget = -1;
+    m_tMoveStart = std::chrono::steady_clock::now();
+    m_tResyncStart = m_tMoveStart;
 
 #ifdef PLUGIN_DEBUG
 #if defined(SB_WIN_BUILD)
@@ -97,8 +103,23 @@ int CPegasusIndigo::Connect(const char *szPort)
     m_sLogFile.flush();
 #endif
 
+    m_bResyncing = false;
+    m_nPendingTarget = -1;
+    if(m_bResyncOnConnect) {
+        // Home the wheel so its idea of the filter position is fresh. WI is answered at once and the
+        // wheel turns afterwards, so connecting doesn't wait for it; see pollResync().
+        nErr = startResync();
+        if(!nErr)
+            return PLUGIN_OK;
+#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
+        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [Connect] re-sync on connect failed : " << nErr << ", continuing without it" << std::endl;
+        m_sLogFile.flush();
+#endif
+    }
+
     nErr = getCurrentSlot(m_nCurentFilterSlot);
-    
+    m_nTargetFilterSlot = m_nCurentFilterSlot;
+
     return nErr;
 }
 
@@ -117,6 +138,8 @@ void CPegasusIndigo::Disconnect()
         m_pSerx->close();
     }
     m_bIsConnected = false;
+    m_bResyncing = false;
+    m_nPendingTarget = -1;
 }
 
 
@@ -311,6 +334,18 @@ int CPegasusIndigo::moveToFilterIndex(int nTargetPosition)
     m_sLogFile.flush();
 #endif
 
+    if(m_bResyncing) {
+        // the wheel is homing; send this move when it reaches filter 1 (pollResync).
+        m_nPendingTarget = nTargetPosition;
+        m_nTargetFilterSlot = nTargetPosition;
+        m_tMoveStart = std::chrono::steady_clock::now();
+#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
+        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [moveToFilterIndex] re-sync in progress, move queued" << std::endl;
+        m_sLogFile.flush();
+#endif
+        return PLUGIN_OK;
+    }
+
     ssTmp << "WM:" << nTargetPosition << "\n";
     nErr = sendCommand(ssTmp.str(), sResp);
     if(nErr) {
@@ -321,66 +356,57 @@ int CPegasusIndigo::moveToFilterIndex(int nTargetPosition)
         return nErr;
     }
     m_nTargetFilterSlot = nTargetPosition;
+    m_tMoveStart = std::chrono::steady_clock::now();
 
     return nErr;
 }
 
+// Complete only when WF reports the target slot. WR:0 alone isn't enough: polled right after WM,
+// before the motor starts, the wheel is idle on the old slot. WF is -1 while the wheel turns.
 int CPegasusIndigo::isMoveToComplete(bool &bComplete)
 {
     int nErr = PLUGIN_OK;
-    std::string sResp;
-    std::vector<std::string> vFieldsData;
-    int nFilterSlot;
+    int nFilterSlot = -1;
 
     bComplete = false;
+
+    if(m_bResyncing) {
+        nErr = pollResync();    // sends a queued move once homing is done
+        if(nErr)
+            return nErr;
+        if(m_bResyncing)
+            return PLUGIN_OK;
+    }
 
     if(m_nCurentFilterSlot == m_nTargetFilterSlot) {
         bComplete = true;
         return nErr;
     }
 
-    
-    nErr = sendCommand("WR\n", sResp);
-    if(nErr) {
-#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
-        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [isMoveToComplete] Error Getting response from sendCommand : " << nErr << std::endl;
-        m_sLogFile.flush();
-#endif
-        return nErr;
-    }
-
-
-    nErr = parseFields(sResp, vFieldsData, ':');
-    if(nErr) {
-#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
-        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [isMoveToComplete] Errorparsing response : " << nErr << std::endl;
-        m_sLogFile.flush();
-#endif
-        return nErr;
-    }
-
-    if(vFieldsData.size()>1 && vFieldsData[1] == "0")
-        bComplete = true;
-    else
-        bComplete = false;
-
-    // check that we are on the right slot
     nErr = getCurrentSlot(nFilterSlot);
     if(nErr) {
 #if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
         m_sLogFile << "["<<getTimeStamp()<<"]"<< " [isMoveToComplete] Error Getting current slot : " << nErr << std::endl;
         m_sLogFile.flush();
 #endif
-
+        return nErr;
     }
 
     if(nFilterSlot == m_nTargetFilterSlot) {
         bComplete = true;
         m_nCurentFilterSlot = nFilterSlot;
     }
+    else if(msSince(m_tMoveStart) > MOVE_TIMEOUT_MS) {
+#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
+        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [isMoveToComplete] timeout, wheel at " << nFilterSlot << " target " << m_nTargetFilterSlot << std::endl;
+        m_sLogFile.flush();
+#endif
+        m_nCurentFilterSlot = nFilterSlot;
+        return PLUGIN_COMMAND_TIMEOUT;
+    }
 
 #if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
-    m_sLogFile << "["<<getTimeStamp()<<"]"<< " [isMoveToComplete] bComplete : " << (bComplete?"Yes":"No") << std::endl;
+    m_sLogFile << "["<<getTimeStamp()<<"]"<< " [isMoveToComplete] slot " << nFilterSlot << " bComplete : " << (bComplete?"Yes":"No") << std::endl;
     m_sLogFile.flush();
 #endif
 
@@ -433,6 +459,119 @@ int CPegasusIndigo::getCurrentSlot(int &nSlot)
 #endif
         nSlot = 0;
     }
+    return nErr;
+}
+
+#pragma mark - re-sync
+
+// Pegasus serial command language (fw >= 1.1): "WI  Init Filter Wheel (this initializes the wheel to
+// filter position #1. Same when you plug USB and wheel finds filter #1)" -> "WI:1".
+// The reply comes at once; the wheel then turns to filter 1, and WF reports -1 while it moves.
+int CPegasusIndigo::startResync()
+{
+    int nErr = PLUGIN_OK;
+    std::string sResp;
+
+    if(!m_bIsConnected)
+        return ERR_COMMNOLINK;
+
+#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
+    m_sLogFile << "["<<getTimeStamp()<<"]"<< " [startResync] sending WI" << std::endl;
+    m_sLogFile.flush();
+#endif
+
+    nErr = sendCommand("WI\n", sResp, 3000);
+    if(nErr)
+        return nErr;
+
+    if(sResp.find("WI:1") == std::string::npos)
+        return PLUGIN_BAD_CMD_RESPONSE;
+
+    // the wheel is heading for filter 1
+    m_bResyncing = true;
+    m_tResyncStart = std::chrono::steady_clock::now();
+    m_nPendingTarget = -1;
+    m_nTargetFilterSlot = 1;
+    m_nCurentFilterSlot = -1;
+    return nErr;
+}
+
+// One non-blocking step: a single WF query, no waiting.
+int CPegasusIndigo::pollResync()
+{
+    int nErr = PLUGIN_OK;
+    int nSlot = -1;
+    long long nElapsedMs;
+
+    if(!m_bResyncing)
+        return PLUGIN_OK;
+
+    nElapsedMs = msSince(m_tResyncStart);
+    if(nElapsedMs < RESYNC_SETTLE_MS)
+        return PLUGIN_OK;
+
+    nErr = getCurrentSlot(nSlot);
+    if(!nErr && nSlot == 1) {
+        m_bResyncing = false;
+        m_nLastResyncResult = PLUGIN_OK;
+        m_nCurentFilterSlot = 1;
+        m_nTargetFilterSlot = 1;
+#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
+        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [pollResync] wheel at filter 1 after " << nElapsedMs << " ms, pending move " << m_nPendingTarget << std::endl;
+        m_sLogFile.flush();
+#endif
+        if(m_nPendingTarget > 0) {
+            int nTarget = m_nPendingTarget;
+            m_nPendingTarget = -1;
+            return moveToFilterIndex(nTarget);
+        }
+        return PLUGIN_OK;
+    }
+
+    if(nElapsedMs > RESYNC_TIMEOUT_MS) {
+        m_bResyncing = false;
+        m_nPendingTarget = -1;
+        m_nLastResyncResult = PLUGIN_COMMAND_TIMEOUT;
+        m_nCurentFilterSlot = nSlot;
+#if defined PLUGIN_DEBUG && PLUGIN_DEBUG >= 2
+        m_sLogFile << "["<<getTimeStamp()<<"]"<< " [pollResync] timeout, wheel reports " << nSlot << std::endl;
+        m_sLogFile.flush();
+#endif
+        return PLUGIN_COMMAND_TIMEOUT;
+    }
+
+    // still homing (WF:-1) or a transient read error: try again on the next poll
+    return PLUGIN_OK;
+}
+
+long long CPegasusIndigo::msSince(const std::chrono::steady_clock::time_point &t) const
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
+}
+
+int CPegasusIndigo::getDeviceStatus(bool &bStatusOk, int &nSlot, bool &bMoving)
+{
+    int nErr = PLUGIN_OK;
+    std::string sResp;
+    std::vector<std::string> vFieldsData;
+
+    bStatusOk = false;
+    nSlot = -1;
+    bMoving = false;
+    if(!m_bIsConnected)
+        return ERR_COMMNOLINK;
+
+    nErr = sendCommand("WA\n", sResp);
+    if(nErr)
+        return nErr;
+
+    parseFields(sResp, vFieldsData, ':');
+    if(vFieldsData.size() < 3)
+        return PLUGIN_BAD_CMD_RESPONSE;
+
+    bStatusOk = (vFieldsData[0] == "FW_OK");
+    nSlot = atoi(vFieldsData[1].c_str());
+    bMoving = (vFieldsData[2] == "1");
     return nErr;
 }
 

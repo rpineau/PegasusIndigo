@@ -48,6 +48,10 @@
 #define MAX_READ_WAIT_TIMEOUT 25
 #define NB_RX_WAIT 10
 
+#define RESYNC_SETTLE_MS    1500    // ignore WF this soon after WI, so a stale position can't end the re-sync
+#define RESYNC_TIMEOUT_MS   45000
+#define MOVE_TIMEOUT_MS     30000
+
 enum PegasusIndigoFilterWheelErrors {PLUGIN_OK=0, PLUGIN_NOT_CONNECTED, PLUGIN_CANT_CONNECT, PLUGIN_BAD_CMD_RESPONSE, PLUGIN_COMMAND_FAILED, PLUGIN_COMMAND_TIMEOUT};
 
 class CPegasusIndigo
@@ -76,6 +80,20 @@ public:
     int             getFilterCount(int &nCount);
     int             getCurrentSlot(int &nSlot);
 
+    // Re-sync: WI re-initialises the wheel to filter #1, the same homing it does at power-up.
+    // Non-blocking: startResync() only sends WI; pollResync() advances the state from WF and is
+    // driven by isMoveToComplete() (TheSkyX polling) or the settings dialog timer. A move requested
+    // while the wheel is homing is held and sent once it reports filter 1.
+    int             startResync();
+    int             pollResync();
+    bool            isResyncing() const { return m_bResyncing; };
+    int             lastResyncResult() const { return m_nLastResyncResult; };
+    void            setResyncOnConnect(bool bEnable) { m_bResyncOnConnect = bEnable; };
+
+    // WA: one round trip for status, position and motor state (FW_OK:n:b; position -1 while moving).
+    int             getDeviceStatus(bool &bStatusOk, int &nSlot, bool &bMoving);
+    const std::string& cachedFirmwareVersion() const { return m_sFirmwareVersion; };
+
 protected:
     SerXInterface   *m_pSerx;
 
@@ -86,6 +104,14 @@ protected:
 
     int             m_nCurentFilterSlot;
     int             m_nTargetFilterSlot;
+    std::chrono::steady_clock::time_point m_tMoveStart;
+
+    bool            m_bResyncOnConnect;
+    bool            m_bResyncing;
+    int             m_nLastResyncResult;
+    int             m_nPendingTarget;
+    std::chrono::steady_clock::time_point m_tResyncStart;
+    long long       msSince(const std::chrono::steady_clock::time_point &t) const;
     
     int             parseFields(const std::string szIn, std::vector<std::string> &svFields, char cSeparator);
     std::string&    trim(std::string &str, const std::string &filter );

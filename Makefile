@@ -21,6 +21,15 @@ $(TARGET_LIB): $(OBJS)
 $(SRCS:.cpp=.d):%.d:%.cpp
 	$(CC) $(CFLAGS) $(CPPFLAGS) -MM $< >$@
 
+# Optional: stable /dev/ttyPegasusIndigo name for the wheel (Linux)
+.PHONY: udev-install
+udev-install:
+	sudo install -m 644 99-pegasus-indigo.rules /etc/udev/rules.d/
+	sudo udevadm control --reload-rules
+	sudo udevadm trigger --subsystem-match=tty --action=add
+	sudo udevadm settle
+	ls -l /dev/ttyPegasusIndigo*
+
 .PHONY: clean
 clean:
 	${RM} ${TARGET_LIB} ${OBJS} *.d

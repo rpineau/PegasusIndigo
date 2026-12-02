@@ -14,6 +14,8 @@
 #include "../../licensedinterfaces/basiciniutilinterface.h"
 #include "../../licensedinterfaces/mutexinterface.h"
 #include "../../licensedinterfaces/tickcountinterface.h"
+#include "../../licensedinterfaces/modalsettingsdialoginterface.h"
+#include "../../licensedinterfaces/x2guiinterface.h"
 
 #include "PegasusIndigo.h"
 
@@ -41,7 +43,10 @@ class TickCountInterface;
 #define DEF_PORT_NAME					"/dev/ttyUSB0"
 #endif
 
-class X2FilterWheel : public FilterWheelDriverInterface, public SerialPortParams2Interface {
+#define CHILD_KEY_RESYNC_ON_CONNECT	"ResyncOnConnect"
+
+class X2FilterWheel : public FilterWheelDriverInterface, public SerialPortParams2Interface,
+                      public ModalSettingsDialogInterface, public X2GUIEventInterface {
 public:
 	/*!Standard X2 constructor*/
 	X2FilterWheel(const char* pszDriverSelection,
@@ -114,6 +119,14 @@ public:
     virtual void					setParity(const SerXInterface::Parity& parity){};
     virtual bool					isParityFixed() const		{return true;}
 
+    // ModalSettingsDialogInterface
+    virtual int             initModalSettingsDialog(void) { return SB_OK; }
+    virtual int             execModalSettingsDialog(void);
+
+    // X2GUIEventInterface
+    virtual void            uiEvent(X2GUIExchangeInterface* uiex, const char* pszEvent);
+    void                    updateStatusLabels(X2GUIExchangeInterface* uiex);
+
 // Implementation
 private:	
 
@@ -137,4 +150,6 @@ private:
 
     CPegasusIndigo                      m_PegasusIndigo;
     bool                                m_bLinked;
+
+    bool                                m_bUiWaitingResync;    // dialog shows the re-sync result when it ends
 };

@@ -10,6 +10,7 @@ fi
 mkdir -p ROOT/tmp/PegasusIndigo_X2/
 cp "../filterwheellist PegasusIndigo.txt" ROOT/tmp/PegasusIndigo_X2/
 cp "../build/Release/libPegasusIndigo.dylib" ROOT/tmp/PegasusIndigo_X2/
+cp "../PegasusIndigo.ui" ROOT/tmp/PegasusIndigo_X2/
 
 
 if [ ! -z "$installer_signature" ]; then

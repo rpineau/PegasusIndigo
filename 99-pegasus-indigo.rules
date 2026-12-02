@@ -1,0 +1,12 @@
+# udev rule for the Pegasus Astro Indigo filter wheel (Linux)
+#
+# The wheel is an FTDI FT230X bridge (0403:6015). Other Pegasus devices (e.g. the Pocket Powerbox)
+# use the same vendor/product id, so match on the USB product string too.
+#
+# Creates stable names, so TheSkyX doesn't lose the wheel when ttyUSB numbering changes:
+#   /dev/ttyPegasusIndigo             (with more than one wheel, use the -<serial> link instead)
+#   /dev/ttyPegasusIndigo-<serial>    e.g. /dev/ttyPegasusIndigo-FWAINAVT
+#
+# Install:  ./install.sh --udev  (uses sudo for this part; or: make udev-install)
+
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", ATTRS{manufacturer}=="Pegasus Astro", ATTRS{product}=="Indigo*", MODE="0666", SYMLINK+="ttyPegasusIndigo ttyPegasusIndigo-$attr{serial}"
